@@ -359,6 +359,11 @@
   let readyRetryTimers = [];
   let ctlStyleEl = null;
   let lastFeedWidthCss = '';
+  let lastFeedScaleCss = '';
+  let vwrapAttrObserver = null;
+  let observedVWraps = new WeakSet();
+
+  const VWRAP_CANDIDATE_SEL = 'video, [role="group"][style*="aspect-ratio"], [data-testid="videoComponent"], [data-testid="videoPlayer"]';
 
   const LAYOUT_ATTRS = [
     'data-xvol-g-frame', 'data-xvol-g-outer', 'data-xvol-g-inner', 'data-xvol-g-nav', 'data-xvol-g-main', 'data-xvol-g-aside',
@@ -586,7 +591,7 @@
     if (center && (!root.hasAttribute('data-xvol-center') || !lastFeedWidthCss)) {
       return false;
     }
-    if (widen && !root.hasAttribute('data-xvol-feed-w')) return false;
+    if (widen && (!root.hasAttribute('data-xvol-feed-w') || !lastFeedScaleCss)) return false;
     if (hideSide && !root.hasAttribute('data-xvol-hide-side')) return false;
     if (hideCtl && !root.hasAttribute('data-xvol-hide-ctl')) return false;
 
@@ -653,7 +658,10 @@
     if (observedLayoutTarget === target && layoutObserver) return;
     disconnectLayoutObserver();
     observedLayoutTarget = target;
-    layoutObserver = new MutationObserver(() => {
+    layoutObserver = new MutationObserver((mutations) => {
+      if (settings.enabled && settings.feedScale > 100) {
+        processVerticalVideoMutations(mutations);
+      }
       if (layoutRetagTimer) return;
       if (
         taggedRoot && taggedRoot.isConnected &&
@@ -798,6 +806,246 @@
     }, delay);
   };
 
+  const parseAspectRatio = (raw) => {
+    if (!raw || typeof raw !== 'string') return 0;
+    const cleaned = raw.replace(/\bauto\b/gi, '').trim();
+    if (!cleaned) return 0;
+    const slash = cleaned.indexOf('/');
+    if (slash !== -1) {
+      const w = parseFloat(cleaned.slice(0, slash));
+      const h = parseFloat(cleaned.slice(slash + 1));
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return w / h;
+      return 0;
+    }
+    const single = parseFloat(cleaned);
+    return Number.isFinite(single) && single > 0 ? single : 0;
+  };
+
+  const untagVerticalWrap = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (el.hasAttribute('data-xvol-vwrap')) el.removeAttribute('data-xvol-vwrap');
+    if (el.style && el.style.getPropertyValue('--xvol-v-ar')) {
+      el.style.removeProperty('--xvol-v-ar');
+    }
+  };
+
+  const clearVerticalVideoTags = () => {
+    if (vwrapAttrObserver) {
+      vwrapAttrObserver.disconnect();
+      vwrapAttrObserver = null;
+    }
+    observedVWraps = new WeakSet();
+    const els = document.querySelectorAll('[data-xvol-vwrap]');
+    for (let i = 0; i < els.length; i++) untagVerticalWrap(els[i]);
+  };
+
+  const isMultiColumnOrCarouselParent = (el) => {
+    const p = el && el.parentElement;
+    if (!p) return false;
+    if (el.closest('.snap-x, .overflow-x-auto')) return true;
+    if (p.children && p.children.length > 1) {
+      const cls = typeof p.className === 'string' ? p.className : '';
+      if (/\bgrid-cols-[2-9]\b|\bflex-row\b/.test(cls)) return true;
+    }
+    return false;
+  };
+
+  const ensureVWrapAttrObserver = () => {
+    if (vwrapAttrObserver || typeof MutationObserver !== 'function') return vwrapAttrObserver;
+    vwrapAttrObserver = new MutationObserver((mutations) => {
+      if (!TOP_FRAME || !settings.enabled || settings.feedScale <= 100) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const target = mutations[i].target;
+        if (target && target.nodeType === 1 && target.hasAttribute('data-xvol-vwrap')) {
+          revalidateVerticalWrap(target);
+        }
+      }
+    });
+    return vwrapAttrObserver;
+  };
+
+  const applyVerticalWrap = (el, mode, ar) => {
+    const arStr = String(Math.round(ar * 1000000) / 1000000);
+    if (el.getAttribute('data-xvol-vwrap') !== mode) {
+      el.setAttribute('data-xvol-vwrap', mode);
+    }
+    if (el.style.getPropertyValue('--xvol-v-ar') !== arStr) {
+      el.style.setProperty('--xvol-v-ar', arStr);
+    }
+    const obs = ensureVWrapAttrObserver();
+    if (obs && !observedVWraps.has(el)) {
+      observedVWraps.add(el);
+      obs.observe(el, { attributes: true, attributeFilter: ['style'] });
+    }
+  };
+
+  const revalidateVerticalWrap = (wrap) => {
+    if (!wrap || !wrap.isConnected) return;
+    const mode = wrap.getAttribute('data-xvol-vwrap');
+    if (!mode) return;
+    if (!wrap.closest('main article') || wrap.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode]')) {
+      untagVerticalWrap(wrap);
+      return;
+    }
+    if (mode === '1') {
+      const ar = parseAspectRatio(wrap.style.aspectRatio);
+      if (!wrap.style.maxWidth || !(ar > 0.15 && ar <= 1.02) || isMultiColumnOrCarouselParent(wrap)) {
+        untagVerticalWrap(wrap);
+        return;
+      }
+      applyVerticalWrap(wrap, '1', ar);
+      return;
+    }
+    if (mode === 'ar') {
+      const ar = parseAspectRatio(wrap.style.aspectRatio);
+      if (!(ar > 0.15 && ar < 0.98) || isMultiColumnOrCarouselParent(wrap)) {
+        untagVerticalWrap(wrap);
+        return;
+      }
+      applyVerticalWrap(wrap, 'ar', ar);
+      return;
+    }
+    const vid = wrap.querySelector('video');
+    if (vid) syncVerticalVideoFromCandidate(vid);
+    else untagVerticalWrap(wrap);
+  };
+
+  const clearStaleVWrapsInChain = (startEl, article, keepEl) => {
+    for (let cur = startEl; cur && cur !== article && cur !== document.body; cur = cur.parentElement) {
+      if (cur !== keepEl && cur.hasAttribute('data-xvol-vwrap')) {
+        untagVerticalWrap(cur);
+      }
+    }
+  };
+
+  const getRwebVideoAspectRatio = (cand, videoEl, article) => {
+    if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      return videoEl.videoWidth / videoEl.videoHeight;
+    }
+    const comp = cand.closest('[data-testid="videoComponent"], [data-testid="videoPlayer"]');
+    const scope = comp && comp.parentElement && comp.parentElement !== article ? comp.parentElement : comp;
+    if (!scope) return 0;
+    const spacers = scope.querySelectorAll('[style*="padding-bottom"]');
+    for (let i = 0; i < spacers.length; i++) {
+      const pb = spacers[i].style && spacers[i].style.paddingBottom;
+      if (pb && pb.endsWith('%')) {
+        const pct = parseFloat(pb);
+        if (Number.isFinite(pct) && pct > 10) return 100 / pct;
+      }
+    }
+    return 0;
+  };
+
+  const syncVerticalVideoFromCandidate = (cand) => {
+    if (!TOP_FRAME || !settings.enabled || settings.feedScale <= 100) return;
+    if (!cand || cand.nodeType !== 1 || !cand.isConnected) return;
+    const article = cand.closest('main article');
+    if (!article) return;
+    if (cand.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode]')) return;
+
+    const isVideoEl = cand.tagName === 'VIDEO';
+    const isGroupEl = !isVideoEl && cand.getAttribute('role') === 'group';
+    if (isGroupEl) {
+      const hasPlayer = Boolean(
+        cand.querySelector('video, [class*="aspect-video"], [data-testid="videoPlayer"], [data-testid="videoComponent"]')
+      );
+      if (!hasPlayer) return;
+    }
+
+    // Branch A (2026 Tailwind UI): locate the aspect-ratio + max-width clamping wrapper
+    let clampedWrap = null;
+    let clampedAr = 0;
+    let portraitWrap = null;
+    let portraitAr = 0;
+    let cur = cand;
+    for (let d = 0; d < 6 && cur && cur !== article && cur !== document.body; d++, cur = cur.parentElement) {
+      const rawAr = cur.style && cur.style.aspectRatio;
+      if (!rawAr) continue;
+      const ar = parseAspectRatio(rawAr);
+      if (!(ar > 0.15)) continue;
+      if (isMultiColumnOrCarouselParent(cur)) continue;
+      if (cur.style.maxWidth && ar <= 1.02) {
+        clampedWrap = cur;
+        clampedAr = ar;
+        break;
+      }
+      if (ar < 0.98) {
+        portraitWrap = cur;
+        portraitAr = ar;
+      }
+    }
+
+    if (clampedWrap) {
+      clearStaleVWrapsInChain(cand, article, clampedWrap);
+      applyVerticalWrap(clampedWrap, '1', clampedAr);
+      return;
+    }
+    if (portraitWrap) {
+      clearStaleVWrapsInChain(cand, article, portraitWrap);
+      applyVerticalWrap(portraitWrap, 'ar', portraitAr);
+      return;
+    }
+
+    // Branch B (Legacy rweb fallback): single vertical video inside primaryColumn
+    if (cand.closest('[data-testid="primaryColumn"]')) {
+      const videoEl = isVideoEl ? cand : cand.querySelector('video');
+      const comp = cand.closest('[data-testid="videoComponent"], [data-testid="videoPlayer"]');
+      if (comp) {
+        const ar = getRwebVideoAspectRatio(cand, videoEl, article);
+        if (ar > 0.15 && ar <= 1.02) {
+          let target = comp;
+          for (let p = comp.parentElement, d = 0; d < 4 && p && p !== article && p !== document.body; d++, p = p.parentElement) {
+            if (p.querySelector('[data-testid="tweetText"], [data-testid="User-Name"]')) break;
+            if (p.querySelectorAll('[data-testid="videoComponent"], a[href*="/photo/"]').length > 1) {
+              target = null;
+              break;
+            }
+            if (p.style && (p.style.maxWidth || p.style.width)) {
+              target = p;
+            }
+          }
+          if (target && !isMultiColumnOrCarouselParent(target)) {
+            clearStaleVWrapsInChain(cand, article, target);
+            applyVerticalWrap(target, 'rweb', ar);
+            return;
+          }
+        }
+      }
+    }
+
+    clearStaleVWrapsInChain(cand, article, null);
+  };
+
+  const scanVerticalVideos = (rootNode) => {
+    if (!TOP_FRAME || !settings.enabled || settings.feedScale <= 100) return;
+    if (!rootNode) return;
+    if (rootNode.nodeType === 1 && rootNode.matches && rootNode.matches(VWRAP_CANDIDATE_SEL)) {
+      syncVerticalVideoFromCandidate(rootNode);
+    }
+    if (typeof rootNode.querySelectorAll !== 'function') return;
+    const list = rootNode.querySelectorAll(VWRAP_CANDIDATE_SEL);
+    for (let i = 0; i < list.length; i++) syncVerticalVideoFromCandidate(list[i]);
+  };
+
+  const processVerticalVideoMutations = (mutations) => {
+    if (!TOP_FRAME || !mutations || !mutations.length) return;
+    for (let i = 0; i < mutations.length; i++) {
+      const added = mutations[i].addedNodes;
+      if (!added || !added.length) continue;
+      for (let j = 0; j < added.length; j++) {
+        const node = added[j];
+        if (!node || node.nodeType !== 1) continue;
+        if (node.tagName === 'VIDEO') {
+          syncVerticalVideoFromCandidate(node);
+          continue;
+        }
+        if (!node.firstElementChild) continue;
+        if (node.closest && !node.closest('main') && !node.querySelector('main')) continue;
+        scanVerticalVideos(node);
+      }
+    }
+  };
+
   const syncLayoutCss = () => {
     if (!TOP_FRAME) return;
     const root = document.documentElement;
@@ -855,8 +1103,21 @@
     const hasSidebar = Boolean(liveSide && (!hideSide || sideHasSearch));
     root.setAttribute('data-xvol-has-side', hasSidebar ? '1' : '0');
 
-    if (widen) root.setAttribute('data-xvol-feed-w', '1');
-    else root.removeAttribute('data-xvol-feed-w');
+    if (widen) {
+      root.setAttribute('data-xvol-feed-w', '1');
+      const nextScaleCss = String(scale / 100);
+      if (lastFeedScaleCss !== nextScaleCss) {
+        lastFeedScaleCss = nextScaleCss;
+        root.style.setProperty('--xvol-feed-scale', nextScaleCss);
+      }
+    } else {
+      root.removeAttribute('data-xvol-feed-w');
+      if (lastFeedScaleCss) {
+        lastFeedScaleCss = '';
+        root.style.removeProperty('--xvol-feed-scale');
+      }
+      clearVerticalVideoTags();
+    }
 
     let st = ctlStyleEl && ctlStyleEl.isConnected ? ctlStyleEl : document.getElementById('xvol-ctl-style');
     if (!st) {
@@ -942,13 +1203,26 @@
         '{flex:0 0 var(--xvol-side-w)!important;width:var(--xvol-side-w)!important;max-width:var(--xvol-side-w)!important;min-width:0!important;margin-inline:0!important;}' +
 
         /* Media & videos inside widened feed scale smoothly up to 82vh */
+        'html[data-xvol-feed-w="1"]' +
+        '{--xvol-v-max-h:min(calc(510px * var(--xvol-feed-scale, 1)),max(510px,78vh));}' +
         'html[data-xvol-feed-w="1"] main article [role="group"][style*="aspect-ratio"],' +
         'html[data-xvol-feed-w="1"] main article [data-testid="videoComponent"],' +
         'html[data-xvol-feed-w="1"] main article [data-testid="videoPlayer"]' +
         '{width:100%!important;max-width:100%!important;max-height:82vh!important;}' +
         'html[data-xvol-feed-w="1"] main article [data-testid="tweetPhoto"],' +
         'html[data-xvol-feed-w="1"] main article [data-testid="card.layoutLarge.media"]' +
-        '{max-width:100%!important;max-height:82vh!important;}';
+        '{max-width:100%!important;max-height:82vh!important;}' +
+        /* Vertical videos: extend proportionally with exact aspect ratio & center cleanly */
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap="1"][style*="max-width"],' +
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap="ar"][style*="aspect-ratio"],' +
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap="rweb"]' +
+        '{width:min(100%,calc(var(--xvol-v-max-h) * var(--xvol-v-ar)))!important;' +
+        'max-width:100%!important;height:auto!important;max-height:none!important;' +
+        'margin-inline:auto!important;align-self:center!important;}' +
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap] [role="group"][style*="aspect-ratio"],' +
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap] [data-testid="videoComponent"],' +
+        'html[data-xvol-feed-w="1"] main article [data-xvol-vwrap] [data-testid="videoPlayer"]' +
+        '{max-height:none!important;}';
       (document.head || root).appendChild(st);
       ctlStyleEl = st;
     } else {
@@ -956,6 +1230,10 @@
       if (document.head && st.parentElement !== document.head) {
         document.head.appendChild(st);
       }
+    }
+
+    if (widen) {
+      scanVerticalVideos(document.querySelector('main') || document);
     }
   };
 
@@ -1659,6 +1937,9 @@
     const lvl = getLeveler();
     if (lvl && typeof lvl.onSourceChange === 'function') lvl.onSourceChange(e.target);
     applyToVideo(e.target, false);
+    if (TOP_FRAME && settings.enabled && settings.feedScale > 100) {
+      syncVerticalVideoFromCandidate(e.target);
+    }
   }, true);
 
   document.addEventListener('play', (e) => {
@@ -1698,6 +1979,9 @@
   }, true);
 
   const onLateMediaReady = (e) => {
+    if (e.type === 'loadedmetadata' && isVideo(e.target) && TOP_FRAME && settings.enabled && settings.feedScale > 100) {
+      syncVerticalVideoFromCandidate(e.target);
+    }
     if (!settings.enabled || !isVideo(e.target) || e.target.paused || e.target.ended) return;
     if (maybePauseIfInactive(e.target)) return;
     applyToVideo(e.target, false);
@@ -1887,6 +2171,11 @@
           if (lastFeedWidthCss !== nextW) {
             lastFeedWidthCss = nextW;
             document.documentElement.style.setProperty('--xvol-feed-w', nextW);
+          }
+          const nextScaleCss = String(nextScale / 100);
+          if (lastFeedScaleCss !== nextScaleCss) {
+            lastFeedScaleCss = nextScaleCss;
+            document.documentElement.style.setProperty('--xvol-feed-scale', nextScaleCss);
           }
         } else {
           syncLayoutCss();
