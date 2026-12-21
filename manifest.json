@@ -12,7 +12,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "X.com Consistent Volume",
+    "default_title": "X Media",
     "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",

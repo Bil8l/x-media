@@ -20,3 +20,7 @@ node_modules/
 # Logs & temporary files
 *.log
 *.tmp
+
+# Local promo video studio & store draft notes
+promo-video/
+CHROME_WEB_STORE.md

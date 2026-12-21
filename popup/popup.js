@@ -22,6 +22,7 @@
     muted: false,
     syncFromPlayer: true,
     alwaysUnmuteNew: true,
+    captionsOnMute: true,
     audioLeveling: true,
     boostEnabled: true,
     boostFloor: -18,
@@ -128,6 +129,7 @@
   const pauseOnBlurToggle = $('pauseOnBlurToggle');
   const resumeOnReturnRow = $('resumeOnReturnRow');
   const resumeOnReturnToggle = $('resumeOnReturnToggle');
+  const captionsOnMuteToggle = $('captionsOnMuteToggle');
 
   const volBtns = Array.from(volSeg.querySelectorAll('.seg-btn'));
   const qualityBtns = Array.from(qualitySeg.querySelectorAll('.seg-btn'));
@@ -190,6 +192,7 @@
       muted: o.muted !== undefined ? Boolean(o.muted) : DEFAULTS.muted,
       syncFromPlayer: o.syncFromPlayer !== undefined ? Boolean(o.syncFromPlayer) : DEFAULTS.syncFromPlayer,
       alwaysUnmuteNew: o.alwaysUnmuteNew !== undefined ? Boolean(o.alwaysUnmuteNew) : DEFAULTS.alwaysUnmuteNew,
+      captionsOnMute: o.captionsOnMute !== undefined ? Boolean(o.captionsOnMute) : DEFAULTS.captionsOnMute,
       audioLeveling: o.audioLeveling !== undefined ? Boolean(o.audioLeveling) : DEFAULTS.audioLeveling,
       boostEnabled,
       boostFloor,
@@ -582,6 +585,7 @@
     hideSidebarToggle.checked = settings.hideSidebar;
     pauseOnBlurToggle.checked = settings.pauseOnBlur;
     resumeOnReturnToggle.checked = settings.resumeOnReturn;
+    captionsOnMuteToggle.checked = settings.captionsOnMute;
     resumeOnReturnToggle.disabled = !settings.pauseOnBlur;
     resumeOnReturnRow.classList.toggle('is-disabled', !settings.pauseOnBlur);
     controlsBody.classList.toggle('is-disabled', !settings.enabled);
@@ -1089,7 +1093,15 @@
 
   muteBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    save({ muted: !settings.muted });
+    if (settings.muted) {
+      const patch = { muted: false };
+      if (settings.volume <= 0.001) patch.volume = DEFAULTS.volume;
+      save(patch);
+    } else if (settings.volume <= 0.001) {
+      save({ muted: false, volume: DEFAULTS.volume });
+    } else {
+      save({ muted: true });
+    }
   });
 
   boostChip.addEventListener('click', (e) => {
@@ -1167,6 +1179,7 @@
   hideSidebarToggle.addEventListener('change', () => save({ hideSidebar: hideSidebarToggle.checked }));
   pauseOnBlurToggle.addEventListener('change', () => save({ pauseOnBlur: pauseOnBlurToggle.checked }));
   resumeOnReturnToggle.addEventListener('change', () => save({ resumeOnReturn: resumeOnReturnToggle.checked }));
+  captionsOnMuteToggle.addEventListener('change', () => save({ captionsOnMute: captionsOnMuteToggle.checked }));
 
   if (chrome?.tabs?.query) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {

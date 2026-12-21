@@ -25,6 +25,7 @@
     muted: false,
     syncFromPlayer: true,
     alwaysUnmuteNew: true,
+    captionsOnMute: true,
     audioLeveling: true,
     boostEnabled: true,
     boostFloor: -18,
@@ -99,6 +100,7 @@
       muted: o.muted !== undefined ? Boolean(o.muted) : DEFAULTS.muted,
       syncFromPlayer: o.syncFromPlayer !== undefined ? Boolean(o.syncFromPlayer) : DEFAULTS.syncFromPlayer,
       alwaysUnmuteNew: o.alwaysUnmuteNew !== undefined ? Boolean(o.alwaysUnmuteNew) : DEFAULTS.alwaysUnmuteNew,
+      captionsOnMute: o.captionsOnMute !== undefined ? Boolean(o.captionsOnMute) : DEFAULTS.captionsOnMute,
       audioLeveling: o.audioLeveling !== undefined ? Boolean(o.audioLeveling) : DEFAULTS.audioLeveling,
       boostEnabled,
       boostFloor,
@@ -121,6 +123,7 @@
       a.muted !== b.muted ||
       a.syncFromPlayer !== b.syncFromPlayer ||
       a.alwaysUnmuteNew !== b.alwaysUnmuteNew ||
+      a.captionsOnMute !== b.captionsOnMute ||
       a.audioLeveling !== b.audioLeveling ||
       a.boostEnabled !== b.boostEnabled ||
       Math.abs(a.boostFloor - b.boostFloor) > 0.01 ||

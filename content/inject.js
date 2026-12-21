@@ -26,6 +26,7 @@
     limiterCeiling: -3,
     syncFromPlayer: true,
     alwaysUnmuteNew: true,
+    captionsOnMute: true,
     hideDuplicateControls: true,
     hideSidebar: false,
     pauseOnBlur: true,
@@ -91,11 +92,28 @@
   const origVolSet = volDesc.set;
   const origMutGet = mutDesc.get;
   const origMutSet = mutDesc.set;
+  const trackModeDesc = typeof TextTrack !== 'undefined'
+    ? Object.getOwnPropertyDescriptor(TextTrack.prototype, 'mode')
+    : null;
+  const origTrackModeGet = trackModeDesc && trackModeDesc.get ? trackModeDesc.get : null;
+  const origTrackModeSet = trackModeDesc && trackModeDesc.set ? trackModeDesc.set : null;
+  const origAddCue = typeof TextTrack !== 'undefined' && typeof TextTrack.prototype.addCue === 'function'
+    ? TextTrack.prototype.addCue
+    : null;
 
   let settings = { ...DEFAULTS };
   let autoplayUnlocked = false;
   let waitingForGesture = false;
   let internalDepth = 0;
+  let internalCaptionDepth = 0;
+  let internalCaptionClickDepth = 0;
+  let weTurnedGlobalCcOn = false;
+  let pendingGlobalCcOff = false;
+  let lastGlobalCcClickAt = -1e9;
+  let lastGlobalCcDesired = '';
+  let activeHoverBox = null;
+  let ccSyncSeq = 0;
+  let ccProbeTimers = [];
   let popupOpen = false;
   let blurPauseTimer = null;
   let resumeTimers = [];
@@ -110,6 +128,11 @@
   const autoPausedVideos = new Set();
   const blurPausedForPopup = new Set();
   const ignoreNextPause = new WeakSet();
+  const trackToVideo = new WeakMap();
+  const textTrackHooked = new WeakSet();
+  const autoCaptionedVideos = new WeakSet();
+  const perVideoCaptionsOff = new WeakSet();
+  const ccProbedVideos = new WeakSet();
   const gesture = { kind: null, video: null, time: 0, dragging: false };
 
   const getLeveler = () => window[LEVELER_KEY] || null;
@@ -284,6 +307,9 @@
       m.srcAt = now;
       m.probed = false;
       perVideoMuted.delete(v);
+      perVideoCaptionsOff.delete(v);
+      autoCaptionedVideos.delete(v);
+      ccProbedVideos.delete(v);
       clearVideoPauseTracking(v);
       const lvl = getLeveler();
       if (lvl && typeof lvl.onSourceChange === 'function') lvl.onSourceChange(v);
@@ -1315,9 +1341,535 @@
       const m = videoMeta.get(v);
       if (m) m.virtualVol = undefined;
     }
+    if (weTurnedGlobalCcOn || pendingGlobalCcOff) {
+      syncAllVideoCaptions(true);
+    }
   };
 
-  const applyToVideo = (v, probe = false) => {
+  // =========================================================================
+  // Captions-on-Mute Controller (Native TextTrack enforcement + X.com CC sync)
+  // Automatically enables captions when X Media is muted (or at 0% volume),
+  // and cleanly deactivates them when unmuted or volume is raised.
+  // =========================================================================
+  const CC_ON_RE = /\b(hide|disable|turn off)\b.*\b(captions?|subtitles?|cc)\b|\b(captions?|subtitles?)\s*(on|enabled|active)\b|ocultar\s+subt|d[ée]sactiver.*sous-titre|untertitel\s+(ausblenden|deaktivieren)|ocultar\s+legendas|nascondi\s+sottotitol|字幕を非表示|字幕をオフ|자막\s*끄기|скрыть\s+субтитр|隐藏字幕|关闭字幕/i;
+  const CC_OFF_RE = /\b(show|enable|turn on)\b.*\b(captions?|subtitles?|cc)\b|\b(captions?|subtitles?)\s*(off|disabled)\b|mostrar\s+subt|activer.*sous-titre|untertitel\s+(einblenden|aktivieren)|mostrar\s+legendas|mostra\s+sottotitol|字幕を表示|字幕をオン|자막\s*켜기|показать\s+субтитр|显示字幕|开启字幕/i;
+  const CC_ANY_RE = /\b(closed\s+captions?|captions?|subtitles?)\b|subt[íi]tul|sous-titre|untertitel|legendas|sottotitol|字幕|자막|субтитр/i;
+  const NON_CC_RE = /\b(mute|unmute|volume|audio|sound|play|pause|fullscreen|full screen|picture-in-picture|pip|settings|speed|quality|download)\b/i;
+
+  const isToolMuted = () => Boolean(settings.enabled && (settings.muted || settings.volume <= 0.001));
+  const isCaptionsOnMuteActive = () => Boolean(settings.enabled && settings.captionsOnMute && isToolMuted());
+  const shouldForceCaptionsForVideo = (v) => Boolean(
+    isCaptionsOnMuteActive() && isVideo(v) && !isGif(v) && !perVideoCaptionsOff.has(v)
+  );
+  const isCaptionTrack = (t) => Boolean(t && (t.kind === 'subtitles' || t.kind === 'captions'));
+
+  const getTrackModeRaw = (t) => {
+    try {
+      return origTrackModeGet ? origTrackModeGet.call(t) : t.mode;
+    } catch (_) {
+      return 'disabled';
+    }
+  };
+
+  const setTrackModeRaw = (t, mode) => {
+    internalCaptionDepth++;
+    try {
+      if (origTrackModeSet) origTrackModeSet.call(t, mode);
+      else t.mode = mode;
+    } catch (_) {
+    } finally {
+      internalCaptionDepth--;
+    }
+  };
+
+  const getCaptionTracks = (v) => {
+    const out = [];
+    if (!v || !v.textTracks) return out;
+    const list = v.textTracks;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (isCaptionTrack(t)) out.push(t);
+    }
+    return out;
+  };
+
+  const hasCaptionCapability = (v) => {
+    if (!v || !isVideo(v) || isGif(v)) return false;
+    if (getCaptionTracks(v).length > 0) return true;
+    try {
+      return Boolean(v.querySelector('track'));
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const hasShowingCaptionTrack = (v) => {
+    const tracks = getCaptionTracks(v);
+    for (let i = 0; i < tracks.length; i++) {
+      if (getTrackModeRaw(tracks[i]) === 'showing') return true;
+    }
+    return false;
+  };
+
+  const hasPopulatedCues = (v) => {
+    const tracks = getCaptionTracks(v);
+    for (let i = 0; i < tracks.length; i++) {
+      try {
+        if (tracks[i].cues && tracks[i].cues.length > 0) return true;
+      } catch (_) {}
+    }
+    return false;
+  };
+
+  const pickPrimaryCaptionTrack = (v) => {
+    const tracks = getCaptionTracks(v);
+    if (tracks.length === 0) return null;
+    if (tracks.length === 1) return tracks[0];
+    for (let i = 0; i < tracks.length; i++) {
+      if (getTrackModeRaw(tracks[i]) === 'showing') return tracks[i];
+    }
+    for (let i = 0; i < tracks.length; i++) {
+      try {
+        if (tracks[i].cues && tracks[i].cues.length > 0) return tracks[i];
+      } catch (_) {}
+    }
+    const navLang = (navigator.language || '').toLowerCase().split('-')[0];
+    if (navLang) {
+      for (let i = 0; i < tracks.length; i++) {
+        const tl = (tracks[i].language || '').toLowerCase().split('-')[0];
+        if (tl && tl === navLang) return tracks[i];
+      }
+    }
+    try {
+      const defEl = v.querySelector('track[default]');
+      if (defEl && defEl.track && isCaptionTrack(defEl.track)) return defEl.track;
+    } catch (_) {}
+    return tracks[0];
+  };
+
+  const findVideoForTrack = (track) => {
+    const cached = trackToVideo.get(track);
+    if (cached && cached.isConnected) return cached;
+    const vids = document.getElementsByTagName('video');
+    for (let i = 0; i < vids.length; i++) {
+      const v = vids[i];
+      const list = v.textTracks;
+      if (!list) continue;
+      for (let j = 0; j < list.length; j++) {
+        if (list[j] === track) {
+          trackToVideo.set(track, v);
+          return v;
+        }
+      }
+    }
+    return null;
+  };
+
+  const registerVideoTracks = (v) => {
+    if (!v || !isVideo(v) || isGif(v) || !v.textTracks) return;
+    const list = v.textTracks;
+    for (let i = 0; i < list.length; i++) {
+      trackToVideo.set(list[i], v);
+    }
+    if (!textTrackHooked.has(list)) {
+      textTrackHooked.add(list);
+      try {
+        list.addEventListener('addtrack', (e) => {
+          if (e && e.track) trackToVideo.set(e.track, v);
+          syncVideoCaptions(v);
+        });
+      } catch (_) {}
+    }
+  };
+
+  const getVideoPlayerBox = (v) => {
+    if (!v || !v.closest) return null;
+    return (
+      v.closest('[role="group"][style*="aspect-ratio"], [data-testid="videoPlayer"], [data-testid="videoComponent"]') ||
+      v.parentElement ||
+      null
+    );
+  };
+
+  const classifyCaptionsButton = (btn, video) => {
+    if (!(btn instanceof Element)) return null;
+    if (btn.getAttribute('aria-hidden') === 'true') return null;
+    if (btn.hasAttribute('aria-haspopup') || btn.hasAttribute('disabled')) return null;
+    const isNativeBtn = btn.tagName === 'BUTTON';
+    const tid = (btn.getAttribute('data-testid') || '').toLowerCase();
+    const isTestIdCc = tid.includes('caption') || tid.includes('subtitle');
+    if (!isNativeBtn && !isTestIdCc) return null;
+
+    const lbl = (btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim();
+    if (lbl && CC_ON_RE.test(lbl)) return { btn, state: 'on' };
+    if (lbl && CC_OFF_RE.test(lbl)) return { btn, state: 'off' };
+    if (isTestIdCc || (lbl && CC_ANY_RE.test(lbl))) {
+      const pressed = btn.getAttribute('aria-pressed') || btn.getAttribute('aria-checked');
+      if (pressed === 'true') return { btn, state: 'on' };
+      if (pressed === 'false') return { btn, state: 'off' };
+      return { btn, state: (weTurnedGlobalCcOn || (hasShowingCaptionTrack(video) && hasPopulatedCues(video))) ? 'on' : 'off' };
+    }
+
+    // Locale-independent fallback for X.com 2026 control bar: CC button sits right before Settings menu trigger
+    if (isNativeBtn && btn.getAttribute('data-slot') === 'xds-button' && hasCaptionCapability(video)) {
+      if (lbl && NON_CC_RE.test(lbl)) return null;
+      const parent = btn.parentElement;
+      const next = btn.nextElementSibling;
+      if (next && next.matches && next.matches('button[data-slot="xds-menu-trigger"][aria-haspopup="menu"]')) {
+        const siblings = parent ? Array.from(parent.querySelectorAll(':scope > button[data-slot="xds-button"]')) : [];
+        const idx = siblings.indexOf(btn);
+        if (idx >= 1) {
+          return { btn, state: (weTurnedGlobalCcOn || (hasShowingCaptionTrack(video) && hasPopulatedCues(video))) ? 'on' : 'off' };
+        }
+      }
+    }
+    return null;
+  };
+
+  const findCaptionsButton = (v) => {
+    const box = getVideoPlayerBox(v);
+    if (!box || typeof box.querySelectorAll !== 'function') return null;
+    const btns = box.querySelectorAll('button, [data-testid*="caption" i], [data-testid*="subtitle" i]');
+    for (let i = 0; i < btns.length; i++) {
+      const hit = classifyCaptionsButton(btns[i], v);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const cancelCcProbeTimers = () => {
+    ccSyncSeq++;
+    for (let i = 0; i < ccProbeTimers.length; i++) clearTimeout(ccProbeTimers[i]);
+    ccProbeTimers = [];
+    if (activeHoverBox) {
+      const box = activeHoverBox;
+      activeHoverBox = null;
+      dispatchSyntheticHover(box, false);
+    }
+  };
+
+  const clickCaptionsButton = (btn, desired = '') => {
+    if (!btn || !btn.isConnected) return false;
+    lastGlobalCcClickAt = performance.now();
+    lastGlobalCcDesired = desired;
+    internalCaptionClickDepth++;
+    try {
+      btn.click();
+      if (document.activeElement === btn && typeof btn.blur === 'function') {
+        btn.blur();
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      internalCaptionClickDepth--;
+    }
+  };
+
+  const dispatchSyntheticHover = (box, enter) => {
+    if (!box || !box.isConnected) return;
+    try {
+      const r = box.getBoundingClientRect();
+      const cx = r.left + Math.max(1, r.width * 0.5);
+      const cy = r.top + Math.max(1, r.height * 0.5);
+      if (enter) {
+        const pOpts = { bubbles: true, cancelable: false, clientX: cx, clientY: cy, pointerType: 'mouse', relatedTarget: document.body };
+        const mOpts = { bubbles: true, cancelable: false, clientX: cx, clientY: cy, relatedTarget: document.body };
+        if (typeof PointerEvent === 'function') {
+          box.dispatchEvent(new PointerEvent('pointerover', pOpts));
+          box.dispatchEvent(new PointerEvent('pointerenter', { ...pOpts, bubbles: false }));
+          box.dispatchEvent(new PointerEvent('pointermove', pOpts));
+        }
+        box.dispatchEvent(new MouseEvent('mouseover', mOpts));
+        box.dispatchEvent(new MouseEvent('mouseenter', { ...mOpts, bubbles: false }));
+        box.dispatchEvent(new MouseEvent('mousemove', mOpts));
+      } else {
+        if (box.matches && box.matches(':hover')) return;
+        const pOpts = { bubbles: true, cancelable: false, clientX: 0, clientY: 0, pointerType: 'mouse', relatedTarget: document.body };
+        const mOpts = { bubbles: true, cancelable: false, clientX: 0, clientY: 0, relatedTarget: document.body };
+        if (typeof PointerEvent === 'function') {
+          box.dispatchEvent(new PointerEvent('pointerout', pOpts));
+          box.dispatchEvent(new PointerEvent('pointerleave', { ...pOpts, bubbles: false }));
+        }
+        box.dispatchEvent(new MouseEvent('mouseout', mOpts));
+        box.dispatchEvent(new MouseEvent('mouseleave', { ...mOpts, bubbles: false }));
+      }
+    } catch (_) {}
+  };
+
+  const isInViewport = (el) => {
+    try {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight || 1000);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const pickBestCaptionedVideo = (preferredVideo) => {
+    if (preferredVideo && preferredVideo.isConnected && hasCaptionCapability(preferredVideo)) {
+      return preferredVideo;
+    }
+    const vids = document.getElementsByTagName('video');
+    let visible = null;
+    let first = null;
+    for (let i = 0; i < vids.length; i++) {
+      const v = vids[i];
+      if (!v.isConnected || !hasCaptionCapability(v)) continue;
+      if (!v.paused && !v.ended) return v;
+      if (!visible && isInViewport(v)) visible = v;
+      if (!first) first = v;
+    }
+    return visible || first;
+  };
+
+  const ensureGlobalCcState = (desired, preferredVideo) => {
+    const elapsed = performance.now() - lastGlobalCcClickAt;
+    if (elapsed < 350) {
+      if (desired === lastGlobalCcDesired) return;
+      const seq = ccSyncSeq;
+      const retry = setTimeout(() => {
+        if (seq !== ccSyncSeq) return;
+        if (desired === 'on' && isCaptionsOnMuteActive()) ensureGlobalCcState('on', preferredVideo);
+        else if (desired === 'off' && pendingGlobalCcOff) ensureGlobalCcState('off', preferredVideo);
+      }, Math.max(40, 360 - elapsed));
+      ccProbeTimers.push(retry);
+      return;
+    }
+
+    // Fast path: check if any captioned video already has its CC button mounted in the DOM
+    const vids = document.getElementsByTagName('video');
+    const candidates = preferredVideo ? [preferredVideo] : [];
+    for (let i = 0; i < vids.length; i++) {
+      if (vids[i] !== preferredVideo) candidates.push(vids[i]);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const v = candidates[i];
+      if (!v || !v.isConnected || isGif(v)) continue;
+      const cc = findCaptionsButton(v);
+      if (!cc) continue;
+      if (desired === 'on') {
+        if (cc.state === 'off') {
+          if (clickCaptionsButton(cc.btn, 'on')) {
+            weTurnedGlobalCcOn = true;
+            pendingGlobalCcOff = false;
+            autoCaptionedVideos.add(v);
+          }
+        }
+        return;
+      }
+      if (desired === 'off') {
+        if (cc.state === 'on') {
+          if (clickCaptionsButton(cc.btn, 'off')) {
+            pendingGlobalCcOff = false;
+            weTurnedGlobalCcOn = false;
+          }
+        } else {
+          pendingGlobalCcOff = false;
+          weTurnedGlobalCcOn = false;
+        }
+        return;
+      }
+    }
+
+    // Feed timeline path: X.com unmounts controls when unhovered; reveal once on the active captioned video
+    const best = pickBestCaptionedVideo(preferredVideo);
+    if (!best) return;
+    if (desired === 'on' && (weTurnedGlobalCcOn || ccProbedVideos.has(best))) {
+      return;
+    }
+    if (desired === 'off' && ccProbedVideos.has(best)) return;
+
+    const box = getVideoPlayerBox(best);
+    if (!box) return;
+    ccProbedVideos.add(best);
+    const seq = ccSyncSeq;
+    activeHoverBox = box;
+    dispatchSyntheticHover(box, true);
+    const t1 = setTimeout(() => {
+      if (seq !== ccSyncSeq || !best.isConnected) return;
+      const cc = findCaptionsButton(best);
+      if (cc) {
+        if (desired === 'on' && isCaptionsOnMuteActive() && !perVideoCaptionsOff.has(best)) {
+          if (cc.state === 'off' && clickCaptionsButton(cc.btn, 'on')) {
+            weTurnedGlobalCcOn = true;
+            pendingGlobalCcOff = false;
+            autoCaptionedVideos.add(best);
+          }
+        } else if (desired === 'off' && pendingGlobalCcOff) {
+          if (cc.state === 'on') {
+            if (clickCaptionsButton(cc.btn, 'off')) {
+              pendingGlobalCcOff = false;
+              weTurnedGlobalCcOn = false;
+            }
+          } else {
+            pendingGlobalCcOff = false;
+            weTurnedGlobalCcOn = false;
+          }
+        }
+      }
+      const t2 = setTimeout(() => {
+        if (activeHoverBox === box) activeHoverBox = null;
+        dispatchSyntheticHover(box, false);
+      }, 50);
+      ccProbeTimers.push(t2);
+    }, 90);
+    ccProbeTimers.push(t1);
+  };
+
+  const syncVideoCaptions = (v) => {
+    if (!isVideo(v) || isGif(v)) return;
+    registerVideoTracks(v);
+    const tracks = getCaptionTracks(v);
+
+    if (shouldForceCaptionsForVideo(v)) {
+      if (tracks.length > 0) {
+        const primary = pickPrimaryCaptionTrack(v);
+        if (primary && getTrackModeRaw(primary) !== 'showing') {
+          setTrackModeRaw(primary, 'showing');
+        }
+        autoCaptionedVideos.add(v);
+      }
+      if (hasCaptionCapability(v)) {
+        const cc = findCaptionsButton(v);
+        if ((cc && cc.state === 'off') || (!weTurnedGlobalCcOn && !hasPopulatedCues(v))) {
+          ensureGlobalCcState('on', v);
+        }
+      }
+      return;
+    }
+
+    if (pendingGlobalCcOff || (!isCaptionsOnMuteActive() && autoCaptionedVideos.has(v))) {
+      for (let i = 0; i < tracks.length; i++) {
+        if (getTrackModeRaw(tracks[i]) === 'showing') {
+          setTrackModeRaw(tracks[i], 'hidden');
+        }
+      }
+      autoCaptionedVideos.delete(v);
+      if (pendingGlobalCcOff && hasCaptionCapability(v)) {
+        ensureGlobalCcState('off', v);
+      }
+    }
+  };
+
+  const syncAllVideoCaptions = (forceOff = false) => {
+    cancelCcProbeTimers();
+    const vids = document.getElementsByTagName('video');
+
+    if (!forceOff && isCaptionsOnMuteActive()) {
+      pendingGlobalCcOff = false;
+      let needsGlobalOn = false;
+      let bestTarget = null;
+      for (let i = 0; i < vids.length; i++) {
+        const v = vids[i];
+        if (!isVideo(v) || isGif(v)) continue;
+        perVideoCaptionsOff.delete(v);
+        ccProbedVideos.delete(v);
+        registerVideoTracks(v);
+        const tracks = getCaptionTracks(v);
+        if (tracks.length > 0) {
+          const primary = pickPrimaryCaptionTrack(v);
+          if (primary && getTrackModeRaw(primary) !== 'showing') {
+            setTrackModeRaw(primary, 'showing');
+          }
+          autoCaptionedVideos.add(v);
+        }
+        if (hasCaptionCapability(v)) {
+          const cc = findCaptionsButton(v);
+          if ((cc && cc.state === 'off') || !weTurnedGlobalCcOn) {
+            needsGlobalOn = true;
+            if (!bestTarget || (!v.paused && !v.ended)) bestTarget = v;
+          }
+        }
+      }
+      if (needsGlobalOn) ensureGlobalCcState('on', bestTarget);
+      return;
+    }
+
+    if (forceOff || pendingGlobalCcOff || weTurnedGlobalCcOn) {
+      pendingGlobalCcOff = true;
+      for (let i = 0; i < vids.length; i++) {
+        const v = vids[i];
+        if (!isVideo(v) || isGif(v)) continue;
+        ccProbedVideos.delete(v);
+        registerVideoTracks(v);
+        const tracks = getCaptionTracks(v);
+        for (let j = 0; j < tracks.length; j++) {
+          if (getTrackModeRaw(tracks[j]) === 'showing') {
+            setTrackModeRaw(tracks[j], 'hidden');
+          }
+        }
+        autoCaptionedVideos.delete(v);
+      }
+      ensureGlobalCcState('off', null);
+    }
+  };
+
+  if (trackModeDesc && trackModeDesc.configurable && origTrackModeGet && origTrackModeSet) {
+    Object.defineProperty(TextTrack.prototype, 'mode', {
+      configurable: true,
+      enumerable: trackModeDesc.enumerable,
+      get() {
+        return origTrackModeGet.call(this);
+      },
+      set(value) {
+        if (internalCaptionDepth > 0 || !settings.enabled || !settings.captionsOnMute || !isCaptionTrack(this)) {
+          return origTrackModeSet.call(this, value);
+        }
+        const v = findVideoForTrack(this);
+        if (!v || isGif(v)) {
+          return origTrackModeSet.call(this, value);
+        }
+        if (isGestureFor(v, ['cc-button', 'key-cc'], 450)) {
+          if (value === 'showing') {
+            perVideoCaptionsOff.delete(v);
+            autoCaptionedVideos.delete(v);
+            pendingGlobalCcOff = false;
+            weTurnedGlobalCcOn = false;
+          } else {
+            if (isToolMuted()) perVideoCaptionsOff.add(v);
+            autoCaptionedVideos.delete(v);
+          }
+          return origTrackModeSet.call(this, value);
+        }
+        if (shouldForceCaptionsForVideo(v)) {
+          const primary = pickPrimaryCaptionTrack(v);
+          if (value !== 'showing' && primary === this) {
+            autoCaptionedVideos.add(v);
+            return origTrackModeSet.call(this, 'showing');
+          }
+          if (value === 'showing') autoCaptionedVideos.add(v);
+          return origTrackModeSet.call(this, value);
+        }
+        if (pendingGlobalCcOff && value === 'showing') {
+          return origTrackModeSet.call(this, 'hidden');
+        }
+        return origTrackModeSet.call(this, value);
+      },
+    });
+  }
+
+  if (origAddCue) {
+    TextTrack.prototype.addCue = function addCuePatched(cue) {
+      const ret = origAddCue.apply(this, arguments);
+      if (settings.enabled && settings.captionsOnMute && isCaptionTrack(this)) {
+        const v = trackToVideo.get(this);
+        if (v && v.isConnected && !isGif(v)) {
+          if (shouldForceCaptionsForVideo(v)) {
+            if (getTrackModeRaw(this) !== 'showing' && !hasShowingCaptionTrack(v)) {
+              setTrackModeRaw(this, 'showing');
+              autoCaptionedVideos.add(v);
+            }
+          } else if (pendingGlobalCcOff && getTrackModeRaw(this) === 'showing') {
+            setTrackModeRaw(this, 'hidden');
+          }
+        }
+      }
+      return ret;
+    };
+  }
+
+  const applyToVideo = (v, probe = false, syncCaptions = true) => {
     if (!settings.enabled || !isVideo(v) || isGif(v)) return;
 
     const m = getMeta(v);
@@ -1375,6 +1927,7 @@
             waitingForGesture = false;
             const lvl = getLeveler();
             if (lvl && typeof lvl.tryAutoStart === 'function') lvl.tryAutoStart();
+            syncLevelerForVideo(v, targetVol, true);
           }).catch((err) => {
             if (err && err.name === 'NotAllowedError') {
               waitingForGesture = true;
@@ -1387,19 +1940,28 @@
         }
       }
 
+      if (origMutGet.call(v) !== curMut) {
+        const postUnity = syncLevelerForVideo(v, targetVol, true);
+        const postRaw = postUnity ? 1 : targetVol;
+        if (Math.abs(origVolGet.call(v) - postRaw) > 0.005) {
+          origVolSet.call(v, postRaw);
+        }
+      }
+
       if (changed) syncUi(v);
     } finally {
       internalDepth--;
     }
+    if (syncCaptions) syncVideoCaptions(v);
   };
 
-  const applyAllVideos = (probe = false) => {
+  const applyAllVideos = (probe = false, syncCaptions = true) => {
     if (!settings.enabled) {
       releaseAllVideos();
       return;
     }
     const vids = document.getElementsByTagName('video');
-    for (let i = 0; i < vids.length; i++) applyToVideo(vids[i], probe);
+    for (let i = 0; i < vids.length; i++) applyToVideo(vids[i], probe, syncCaptions);
   };
 
   const isGestureFor = (v, kinds, maxMs) => {
@@ -1433,6 +1995,7 @@
         if (isGestureFor(this, ['slider', 'native', 'key-vol'], 450)) {
           m.virtualVol = next;
           if (settings.syncFromPlayer) {
+            const wasToolMuted = isToolMuted();
             const patch = {};
             if (Math.abs(settings.volume - next) > 0.005) {
               settings.volume = next;
@@ -1446,6 +2009,10 @@
               }
             }
             if (patch.volume !== undefined || patch.muted !== undefined) notifyChange(patch);
+            const nowToolMuted = isToolMuted();
+            if (wasToolMuted !== nowToolMuted && settings.captionsOnMute) {
+              syncAllVideoCaptions(!nowToolMuted);
+            }
           }
           const wantsUnity = syncLevelerForVideo(this, next, true);
           const rawTarget = wantsUnity ? 1 : next;
@@ -1484,6 +2051,7 @@
 
         if (isToggle || isSlider) {
           origMutSet.call(this, next);
+          const wasToolMuted = isToolMuted();
           if (next) {
             if (settings.alwaysUnmuteNew && !settings.muted) perVideoMuted.add(this);
             else if (settings.syncFromPlayer && !settings.muted) {
@@ -1505,6 +2073,10 @@
             }
           }
           syncLevelerForVideo(this, m.virtualVol !== undefined ? m.virtualVol : settings.volume, true);
+          const nowToolMuted = isToolMuted();
+          if (wasToolMuted !== nowToolMuted && settings.captionsOnMute) {
+            syncAllVideoCaptions(!nowToolMuted);
+          }
           return;
         }
 
@@ -1825,6 +2397,9 @@
       const br = btn.getBoundingClientRect();
       const vr = video.getBoundingClientRect();
       if (!(vr.width > 0 && vr.height > 0 && br.width >= vr.width * 0.7 && br.height >= vr.height * 0.7)) {
+        if (classifyCaptionsButton(btn, video)) {
+          return { kind: 'cc-button', video };
+        }
         return { kind: 'button', video };
       }
     }
@@ -1870,6 +2445,7 @@
   };
 
   window.addEventListener('pointerdown', (e) => {
+    if (internalCaptionClickDepth > 0) return;
     unlockOnGesture();
     lastPointerDownTarget = e.target;
     lastPointerDownAt = performance.now();
@@ -1890,21 +2466,41 @@
   }, true);
 
   window.addEventListener('click', (e) => {
+    if (internalCaptionClickDepth > 0) return;
     unlockOnGesture();
     const now = performance.now();
+    let kind = null;
+    let video = null;
     if (e.target === lastPointerDownTarget && now - lastPointerDownAt < 350) {
       if (gesture.kind) {
         gesture.time = now;
         gesture.dragging = false;
+        kind = gesture.kind;
+        video = gesture.video;
       }
-      return;
+    } else {
+      const classified = classifyTarget(e.target);
+      kind = classified.kind;
+      video = classified.video;
+      if (kind) {
+        gesture.kind = kind;
+        gesture.video = video;
+        gesture.time = now;
+        gesture.dragging = false;
+      }
     }
-    const { kind, video } = classifyTarget(e.target);
-    if (kind) {
-      gesture.kind = kind;
-      gesture.video = video;
-      gesture.time = now;
-      gesture.dragging = false;
+    if (kind === 'cc-button' && video && e.isTrusted) {
+      const btn = e.target instanceof Element ? e.target.closest('button, [role="button"]') : null;
+      const cc = btn ? classifyCaptionsButton(btn, video) : null;
+      if (cc && cc.state === 'on') {
+        if (isToolMuted()) perVideoCaptionsOff.add(video);
+        autoCaptionedVideos.delete(video);
+      } else if (cc && cc.state === 'off') {
+        perVideoCaptionsOff.delete(video);
+        autoCaptionedVideos.delete(video);
+        pendingGlobalCcOff = false;
+        weTurnedGlobalCcOn = false;
+      }
     }
   }, true);
 
@@ -1916,6 +2512,11 @@
     const k = (e.key || '').toLowerCase();
     if (k === 'm') {
       gesture.kind = 'key-mute';
+      gesture.video = null;
+      gesture.time = performance.now();
+      gesture.dragging = false;
+    } else if (k === 'c') {
+      gesture.kind = 'key-cc';
       gesture.video = null;
       gesture.time = performance.now();
       gesture.dragging = false;
@@ -1933,6 +2534,9 @@
     m.srcAt = performance.now();
     m.probed = false;
     perVideoMuted.delete(e.target);
+    perVideoCaptionsOff.delete(e.target);
+    autoCaptionedVideos.delete(e.target);
+    ccProbedVideos.delete(e.target);
     clearVideoPauseTracking(e.target);
     const lvl = getLeveler();
     if (lvl && typeof lvl.onSourceChange === 'function') lvl.onSourceChange(e.target);
@@ -1979,8 +2583,11 @@
   }, true);
 
   const onLateMediaReady = (e) => {
-    if (e.type === 'loadedmetadata' && isVideo(e.target) && TOP_FRAME && settings.enabled && settings.feedScale > 100) {
-      syncVerticalVideoFromCandidate(e.target);
+    if (e.type === 'loadedmetadata' && isVideo(e.target)) {
+      if (TOP_FRAME && settings.enabled && settings.feedScale > 100) {
+        syncVerticalVideoFromCandidate(e.target);
+      }
+      syncVideoCaptions(e.target);
     }
     if (!settings.enabled || !isVideo(e.target) || e.target.paused || e.target.ended) return;
     if (maybePauseIfInactive(e.target)) return;
@@ -2195,6 +2802,7 @@
         p.limiterCeiling !== undefined
       );
       if (hasVolOrRouting || hasDynamics) {
+        const wasToolMuted = isToolMuted();
         if (p.volume !== undefined) settings.volume = clampVol(p.volume);
         if (p.muted !== undefined) settings.muted = Boolean(p.muted);
         if (p.audioLeveling !== undefined) settings.audioLeveling = Boolean(p.audioLeveling);
@@ -2211,7 +2819,12 @@
         }
         if (p.limiterCeiling !== undefined) settings.limiterCeiling = normalizeLimiterCeiling(p.limiterCeiling);
         configureLeveler();
-        if (hasVolOrRouting) applyAllVideos(false);
+        const nowToolMuted = isToolMuted();
+        const captionsFlip = wasToolMuted !== nowToolMuted && settings.captionsOnMute;
+        if (hasVolOrRouting) applyAllVideos(!settings.muted, !captionsFlip);
+        if (captionsFlip) {
+          syncAllVideoCaptions(!nowToolMuted);
+        }
       }
     } catch (_) {}
   });
@@ -2224,6 +2837,8 @@
       stopReadyRetries();
       const fromPopup = Boolean(next._fromPopup);
       const prev = settings;
+      const wasToolMuted = isToolMuted();
+      const wasCaptionsActive = isCaptionsOnMuteActive();
       let workletChanged = false;
       if (isValidWorkletUrl(next._workletUrl) && next._workletUrl !== workletUrl) {
         workletUrl = next._workletUrl;
@@ -2254,6 +2869,7 @@
         limiterCeiling: next.limiterCeiling !== undefined ? normalizeLimiterCeiling(next.limiterCeiling) : prev.limiterCeiling,
         syncFromPlayer: next.syncFromPlayer !== undefined ? Boolean(next.syncFromPlayer) : prev.syncFromPlayer,
         alwaysUnmuteNew: next.alwaysUnmuteNew !== undefined ? Boolean(next.alwaysUnmuteNew) : prev.alwaysUnmuteNew,
+        captionsOnMute: next.captionsOnMute !== undefined ? Boolean(next.captionsOnMute) : prev.captionsOnMute,
         hideDuplicateControls: next.hideDuplicateControls !== undefined ? Boolean(next.hideDuplicateControls) : prev.hideDuplicateControls,
         hideSidebar: next.hideSidebar !== undefined ? Boolean(next.hideSidebar) : prev.hideSidebar,
         pauseOnBlur: next.pauseOnBlur !== undefined ? Boolean(next.pauseOnBlur) : prev.pauseOnBlur,
@@ -2303,15 +2919,28 @@
         pauseAllVideos(document.hidden ? 'hidden' : 'blur');
       }
       if (netChanged) syncNetworkHooks();
+      const nowToolMuted = isToolMuted();
+      const nowCaptionsActive = isCaptionsOnMuteActive();
+      const captionsTransition =
+        (nowCaptionsActive && !wasCaptionsActive) ||
+        (wasCaptionsActive && !nowCaptionsActive) ||
+        (wasToolMuted && !nowToolMuted && settings.captionsOnMute);
       if (audioChanged) {
         if (fromPopup && !settings.muted) {
           const vids = document.getElementsByTagName('video');
           for (let i = 0; i < vids.length; i++) perVideoMuted.delete(vids[i]);
         }
         configureLeveler();
-        applyAllVideos(true);
+        applyAllVideos(true, !captionsTransition);
       } else if (workletChanged) {
         configureLeveler();
+      }
+      if (nowCaptionsActive && !wasCaptionsActive) {
+        syncAllVideoCaptions(false);
+      } else if (wasCaptionsActive && !nowCaptionsActive) {
+        syncAllVideoCaptions(true);
+      } else if (wasToolMuted && !nowToolMuted && settings.captionsOnMute) {
+        syncAllVideoCaptions(true);
       }
     } catch (_) {}
   });

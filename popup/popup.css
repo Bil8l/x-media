@@ -1086,6 +1086,10 @@ body.is-booting *::after {
   transition: background 130ms ease, border-color 130ms ease, opacity 130ms ease, transform 150ms var(--ease-press);
 }
 
+.opt-tile-wide {
+  grid-column: 1 / -1;
+}
+
 .opt-tile input {
   position: absolute;
   opacity: 0;
