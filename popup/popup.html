@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X Media</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body class="is-booting">
+  <main class="shell">
+    <header class="header">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <path d="M3.2 4.5h3.5l4.3 6.2 4.6-6.2h2.1l-5.7 7.6 6 8.4h-3.5l-4.5-6.4-4.9 6.4H3l6-7.9-5.8-8.1Z" fill="currentColor"/>
+            <path d="M18.4 9.2a4.2 4.2 0 0 1 0 5.6" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
+            <path d="M20.7 7a7.2 7.2 0 0 1 0 10" stroke="var(--accent-soft)" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="title">X Media</span>
+      </div>
+
+      <label class="switch" title="Enable or pause X Media">
+        <input type="checkbox" id="enabledToggle" aria-label="Enable X Media" checked />
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+    </header>
+
+    <div class="body" id="controlsBody">
+      <!-- Card 1: Unified Studio Audio Surface (Volume + Leveler) -->
+      <section class="card audio-card">
+        <!-- Volume Hero Row -->
+        <div class="vol-block">
+          <div class="vol-head">
+            <div class="vol-kpi-wrap">
+              <button type="button" class="icon-btn" id="muteBtn" aria-label="Toggle global mute" title="Toggle mute">
+                <svg id="muteIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11 5 6 9H2v6h4l5 4V5Z" fill="currentColor" stroke="none"/>
+                  <path d="M15.5 8.8a4.6 4.6 0 0 1 0 6.4"/>
+                  <path d="M18.8 5.6a9 9 0 0 1 0 12.8"/>
+                </svg>
+              </button>
+              <span class="vol-kpi" id="volumePct">70%</span>
+            </div>
+
+            <div class="seg seg-4 seg-compact" id="volSeg" role="group" aria-label="Volume presets">
+              <span class="seg-thumb" id="volSegThumb" aria-hidden="true"></span>
+              <button type="button" class="seg-btn" data-vol="25" data-text="25">25</button>
+              <button type="button" class="seg-btn" data-vol="50" data-text="50">50</button>
+              <button type="button" class="seg-btn" data-vol="75" data-text="75">75</button>
+              <button type="button" class="seg-btn" data-vol="100" data-text="100">100</button>
+            </div>
+          </div>
+
+          <div class="slider" id="volPill" role="slider" tabindex="0" aria-label="Consistent volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="70">
+            <div class="slider-rail">
+              <div class="slider-fill" id="volFill" style="--val: 0.7"></div>
+            </div>
+            <span class="slider-thumb" id="volThumb" style="--val: 0.7" aria-hidden="true"></span>
+          </div>
+        </div>
+
+        <div class="card-divider" aria-hidden="true"></div>
+
+        <!-- Audio Leveler & Interactive Volume Meter -->
+        <div class="meter-section" id="meterCard">
+          <div class="meter-head">
+            <div class="meter-title-wrap">
+              <span class="meter-dot" id="meterDot" aria-hidden="true"></span>
+              <svg class="sec-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M2.5 9.5v-3M5.5 12V4M8.5 10.5v-5M11.5 13V3M14 9.5v-3"/>
+              </svg>
+              <span class="sec-title">Leveler</span>
+            </div>
+            <div class="meter-head-right">
+              <button type="button" class="reset-btn" id="levelerResetBtn" title="Reset boost (-18.0 dB) and limiter (-3.0 dB)">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 7a5 5 0 1 1 1.4 3.5M3 3.5V7h3.5"/>
+                </svg>
+                <span>Reset</span>
+              </button>
+              <label class="switch switch-sm" title="Balance loud and quiet videos">
+                <input type="checkbox" id="audioLevelingToggle" aria-label="Enable audio leveling" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="meter-wrap">
+            <div class="meter-stats" aria-live="off">
+              <span class="meter-stat meter-level-val" id="meterLevelVal">Idle</span>
+              <span class="meter-stat-group">
+                <span class="meter-stat meter-boost-val" id="meterAgcVal">Boost 0.0 dB</span>
+                <span class="meter-stat meter-gr-val" id="meterGrVal">GR 0.0 dB</span>
+              </span>
+            </div>
+
+            <div class="meter-stage" id="meterStage">
+              <div class="meter-track" id="meterBar" role="meter" aria-label="Live audio output level" aria-valuemin="-48" aria-valuemax="0" aria-valuenow="-48">
+                <div class="meter-zone meter-boost-zone" id="meterBoostZone" aria-hidden="true"></div>
+                <div class="meter-zone meter-limiter-zone" id="meterLimiterZone" aria-hidden="true"></div>
+                <div class="meter-grid" aria-hidden="true">
+                  <span style="left: 25%"></span>
+                  <span style="left: 50%"></span>
+                  <span style="left: 75%"></span>
+                  <span style="left: 87.5%"></span>
+                </div>
+                <div class="meter-rms-fill" id="meterRmsFill"></div>
+                <div class="meter-boost-lift" id="meterBoostLift" aria-hidden="true"></div>
+                <div class="meter-gr-fill" id="meterGrFill" aria-hidden="true"></div>
+                <div class="meter-peak-tick" id="meterPeakTick" aria-hidden="true"></div>
+              </div>
+
+              <div
+                class="meter-handle meter-handle-boost"
+                id="meterBoostHandle"
+                style="--pos: 0.625"
+                role="slider"
+                tabindex="0"
+                aria-label="Low-volume boost threshold"
+                aria-valuemin="-48"
+                aria-valuemax="-6"
+                aria-valuenow="-18"
+                aria-valuetext="-18.0 dB"
+                title="Drag right to boost quiet media, or all the way left to turn off"
+              >
+                <span class="meter-handle-cap" aria-hidden="true"></span>
+                <span class="meter-handle-line" aria-hidden="true"></span>
+                <span class="meter-handle-tip" id="meterBoostTip" aria-hidden="true">-18.0 dB</span>
+              </div>
+
+              <div
+                class="meter-handle meter-handle-limiter"
+                id="meterLimiterHandle"
+                style="--pos: 0.9375"
+                role="slider"
+                tabindex="0"
+                aria-label="Peak limiter ceiling"
+                aria-valuemin="-42"
+                aria-valuemax="0"
+                aria-valuenow="-3"
+                aria-valuetext="-3.0 dB"
+                title="Drag left to limit loud peaks, or all the way right to turn off"
+              >
+                <span class="meter-handle-cap" aria-hidden="true"></span>
+                <span class="meter-handle-line" aria-hidden="true"></span>
+                <span class="meter-handle-tip" id="meterLimiterTip" aria-hidden="true">-3.0 dB</span>
+              </div>
+            </div>
+
+            <div class="meter-scale" aria-hidden="true">
+              <span style="left: 0%">-48</span>
+              <span style="left: 25%">-36</span>
+              <span style="left: 50%">-24</span>
+              <span style="left: 75%">-12</span>
+              <span style="left: 87.5%">-6</span>
+              <span style="left: 100%">0</span>
+            </div>
+          </div>
+
+          <div class="meter-controls" id="limiterControls">
+            <div class="meter-chips">
+              <button type="button" class="meter-chip meter-chip-boost" id="boostChip" title="Toggle quiet boost or drag purple line on meter">
+                <svg class="meter-chip-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 12.5V4m0 0-3 3m3-3 3 3"/>
+                </svg>
+                <span class="meter-chip-name">Boost</span>
+                <span class="meter-chip-val" id="boostReadout">-18.0 dB</span>
+              </button>
+
+              <button type="button" class="meter-chip meter-chip-limiter" id="limiterChip" title="Toggle peak limiter or drag yellow line on meter">
+                <svg class="meter-chip-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 3.5h10M8 12.5V6.5m0 0-2.5 2.5M8 6.5l2.5 2.5"/>
+                </svg>
+                <span class="meter-chip-name">Limiter</span>
+                <span class="meter-chip-val" id="limiterReadout">-3.0 dB</span>
+              </button>
+            </div>
+
+            <div class="seg seg-3" id="limiterSeg" role="group" aria-label="Limiter character">
+              <span class="seg-thumb" id="limiterSegThumb" aria-hidden="true"></span>
+              <button type="button" class="seg-btn" data-limiter="soft" data-text="Soft" title="Gentle opto glue with soft transient rounding">Soft</button>
+              <button type="button" class="seg-btn" data-limiter="balanced" data-text="Pro" title="Transparent 5 ms lookahead mastering limiter">Pro</button>
+              <button type="button" class="seg-btn" data-limiter="broadcast" data-text="Firm" title="Tight broadcast peak control for loud feeds">Firm</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 2: Compact Video Quality & Feed Size -->
+      <section class="card media-card">
+        <div class="inline-control" title="Video quality preset">
+          <svg class="sec-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M6.8 6v4l3.2-2-3.2-2Z" fill="currentColor" stroke="none"/>
+          </svg>
+          <div class="seg seg-6" id="qualitySeg" role="group" aria-label="Video quality preset">
+            <span class="seg-thumb" id="qualitySegThumb" aria-hidden="true"></span>
+            <button type="button" class="seg-btn" data-quality="auto" data-text="Auto">Auto</button>
+            <button type="button" class="seg-btn" data-quality="360" data-text="360">360</button>
+            <button type="button" class="seg-btn" data-quality="480" data-text="480">480</button>
+            <button type="button" class="seg-btn" data-quality="720" data-text="720">720</button>
+            <button type="button" class="seg-btn" data-quality="1080" data-text="1080">1080</button>
+            <button type="button" class="seg-btn" data-quality="best" data-text="Best">Best</button>
+          </div>
+        </div>
+
+        <div class="inline-control" title="Feed width scaling">
+          <svg class="sec-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 8h12M2 8l2.5-2.5M2 8l2.5 2.5M14 8l-2.5-2.5M14 8l-2.5 2.5"/>
+          </svg>
+          <div class="slider" id="scalePill" role="slider" tabindex="0" aria-label="Feed size percentage" aria-valuemin="100" aria-valuemax="200" aria-valuenow="100">
+            <div class="slider-rail">
+              <div class="slider-fill" id="scaleFill" style="--val: 0"></div>
+            </div>
+            <span class="slider-thumb" id="scaleThumb" style="--val: 0" aria-hidden="true"></span>
+          </div>
+          <div class="scale-tail">
+            <button type="button" class="reset-icon-btn" id="scaleResetBtn" aria-label="Reset feed size to Default" title="Reset feed size to Default">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a5 5 0 1 1 1.4 3.5M3 3.5V7h3.5"/>
+              </svg>
+            </button>
+            <span class="row-val" id="scaleReadout">Default</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 3: 2x3 Concentric Icon Options Grid -->
+      <section class="card opt-card" aria-label="Playback and layout options">
+        <div class="opt-grid">
+          <label class="opt-tile" title="Save volume changes made directly in X.com's video player">
+            <input type="checkbox" id="syncToggle" checked />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 6.2A5 5 0 0 0 4.3 4.5L3 5.8M3 3.2v2.6h2.6"/>
+                <path d="M3 9.8a5 5 0 0 0 8.7 1.7l1.3-1.3M13 12.8v-2.6h-2.6"/>
+              </svg>
+            </span>
+            <span class="opt-label">Sync player</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+
+          <label class="opt-tile" title="Always unmute new videos; muting a video only affects that clip">
+            <input type="checkbox" id="unmuteNewToggle" checked />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.4 3.8 4.6 6.2H2.2v3.6h2.4l2.8 2.4V3.8Z" fill="currentColor" stroke="none"/>
+                <path d="M10.4 6a3 3 0 0 1 0 4M12.5 4.2a5.4 5.4 0 0 1 0 7.6"/>
+              </svg>
+            </span>
+            <span class="opt-label">Unmute new</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+
+          <label class="opt-tile" title="Hide overlapping native browser video controls bar">
+            <input type="checkbox" id="hideControlsToggle" checked />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="12" height="10" rx="2"/>
+                <path d="M4.5 10.5h7M5.2 5.2l5.6 5.6"/>
+              </svg>
+            </span>
+            <span class="opt-label">No extra bar</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+
+          <label class="opt-tile" title="Hide right sidebar clutter while keeping the search bar">
+            <input type="checkbox" id="hideSidebarToggle" />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="12" height="10" rx="2"/>
+                <path d="M10 3v10M11.5 6.8l1.6 1.6m0-1.6-1.6 1.6"/>
+              </svg>
+            </span>
+            <span class="opt-label">Hide sidebar</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+
+          <label class="opt-tile" title="Pause playing videos when switching tabs or leaving the window">
+            <input type="checkbox" id="pauseOnBlurToggle" checked />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="12" height="10" rx="2"/>
+                <path d="M6.5 6v4M9.5 6v4"/>
+              </svg>
+            </span>
+            <span class="opt-label">Pause away</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+
+          <label class="opt-tile" id="resumeOnReturnRow" title="Automatically resume videos paused when you return to X.com">
+            <input type="checkbox" id="resumeOnReturnToggle" />
+            <span class="opt-ico" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 8a5 5 0 1 1 1.5 3.6"/>
+                <path d="M3 12V8.8h3.2"/>
+                <path d="M7.3 6.2v3.6L10.3 8l-3-1.8Z" fill="currentColor" stroke="none"/>
+              </svg>
+            </span>
+            <span class="opt-label">Resume back</span>
+            <span class="opt-dot" aria-hidden="true"></span>
+          </label>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
