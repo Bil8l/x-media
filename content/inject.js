@@ -462,9 +462,11 @@
 
   const findSidebarSearchBox = (side) => {
     if (!side) return null;
-    const form = side.querySelector('form[role="search"]');
+    const form = side.querySelector('form[role="search"], [role="search"]');
     if (form) return form;
-    const input = side.querySelector('[data-testid="SearchBox_Search_Input"]');
+    const input = side.querySelector(
+      '[data-testid="SearchBox_Search_Input"], input[type="search"], input[role="searchbox"], input[role="combobox"], input[aria-label*="Search" i], input[placeholder*="Search" i]'
+    );
     if (!input) return null;
     const closestForm = input.closest('form, [role="search"]');
     if (closestForm && side.contains(closestForm)) return closestForm;
@@ -702,15 +704,36 @@
     layoutObserver.observe(target, { childList: true, subtree: true });
   };
 
-  const tagLiveLayout = () => {
-    // Branch A: X.com 2026 Tailwind 2-layer grid (`group/app-frame`)
-    const appFrame = document.querySelector('[class~="group/app-frame"]');
-    if (appFrame) {
-      const main = appFrame.querySelector('main');
-      if (!main) return false;
+  const findTailwindAppLayout = () => {
+    // Legacy 2026 Tailwind 2-layer grid (`group/app-frame`)
+    const legacyFrame = document.querySelector('[class~="group/app-frame"]');
+    if (legacyFrame) {
+      const main = legacyFrame.querySelector('main');
+      if (!main) return null;
       const innerGrid = main.parentElement;
-      const outerGrid = appFrame.querySelector(':scope > .grid');
+      const outerGrid = legacyFrame.querySelector(':scope > .grid');
       const aside = innerGrid ? innerGrid.querySelector(':scope > aside') : null;
+      return { appFrame: legacyFrame, outerGrid, innerGrid, main, aside };
+    }
+
+    // Current X.com Tailwind v4 / XDS 2-layer grid (no `group/app-frame`, no `data-testid`)
+    const main = document.querySelector('main');
+    if (!main || main.querySelector('[data-testid="primaryColumn"]')) return null;
+    const innerGrid = main.parentElement;
+    if (!innerGrid || innerGrid === document.body || !innerGrid.classList.contains('grid')) return null;
+    const outerGrid = innerGrid.parentElement;
+    if (!outerGrid || outerGrid === document.body || !outerGrid.classList.contains('grid')) return null;
+    const appFrame = outerGrid.parentElement;
+    if (!appFrame || appFrame === document.body || appFrame === document.documentElement) return null;
+    const aside = innerGrid.querySelector(':scope > aside');
+    return { appFrame, outerGrid, innerGrid, main, aside };
+  };
+
+  const tagLiveLayout = () => {
+    // Branch A: X.com 2026 Tailwind 2-layer grid (XDS or `group/app-frame`)
+    const twLayout = findTailwindAppLayout();
+    if (twLayout) {
+      const { appFrame, outerGrid, innerGrid, main, aside } = twLayout;
       let gNav = null;
       if (outerGrid && outerGrid.children) {
         for (let i = 0; i < outerGrid.children.length; i++) {
@@ -868,7 +891,9 @@
   const isMultiColumnOrCarouselParent = (el) => {
     const p = el && el.parentElement;
     if (!p) return false;
-    if (el.closest('.snap-x, .overflow-x-auto')) return true;
+    if (el.closest('.snap-x, .overflow-x-auto, [class*="group/slides"]')) return true;
+    const selfCls = typeof el.className === 'string' ? el.className : '';
+    if (/\bsnap-center\b/.test(selfCls)) return true;
     if (p.children && p.children.length > 1) {
       const cls = typeof p.className === 'string' ? p.className : '';
       if (/\bgrid-cols-[2-9]\b|\bflex-row\b/.test(cls)) return true;
@@ -909,7 +934,7 @@
     if (!wrap || !wrap.isConnected) return;
     const mode = wrap.getAttribute('data-xvol-vwrap');
     if (!mode) return;
-    if (!wrap.closest('main article') || wrap.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode]')) {
+    if (!wrap.closest('main article') || wrap.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode], [data-has-theater-mode]')) {
       untagVerticalWrap(wrap);
       return;
     }
@@ -967,7 +992,7 @@
     if (!cand || cand.nodeType !== 1 || !cand.isConnected) return;
     const article = cand.closest('main article');
     if (!article) return;
-    if (cand.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode]')) return;
+    if (cand.closest('[role="dialog"], [aria-modal="true"], [data-theater-mode], [data-has-theater-mode]')) return;
 
     const isVideoEl = cand.tagName === 'VIDEO';
     const isGroupEl = !isVideoEl && cand.getAttribute('role') === 'group';
@@ -1178,7 +1203,8 @@
         'html[data-xvol-center="1"]' +
         '{--xvol-vw:100vw;--xvol-nav-w:275px;--xvol-side-w:350px;--xvol-side-space:380px;' +
         '--xvol-left-w:max(var(--xvol-nav-w),min(calc((var(--xvol-vw) - var(--xvol-feed-w)) / 2),calc(var(--xvol-vw) - var(--xvol-feed-w) - var(--xvol-side-space))));}' +
-        '@media (max-width:1280px){html[data-xvol-center="1"]{--xvol-nav-w:88px;}}' +
+        '@media (max-width:1279.98px){html[data-xvol-center="1"]{--xvol-nav-w:88px;}}' +
+        '@media (max-width:639.98px){html[data-xvol-center="1"]{--xvol-nav-w:0px;}}' +
         'html[data-xvol-center="1"][data-xvol-hide-side="1"][data-xvol-has-side="1"]' +
         '{--xvol-side-w:clamp(220px,calc((var(--xvol-vw) - var(--xvol-feed-w)) / 2 - 30px),350px);' +
         '--xvol-side-space:calc(var(--xvol-side-w) + 30px);}' +
@@ -1200,8 +1226,9 @@
         '{grid-template-columns:minmax(0,min(var(--xvol-feed-w),100%))!important;column-gap:0!important;}' +
         'html[data-xvol-center="1"] [data-xvol-g-main]' +
         '{--x-main-column-width:100%!important;--x-timeline-max-width:100%!important;width:100%!important;max-width:100%!important;min-width:0!important;}' +
-        'html[data-xvol-center="1"] [data-xvol-g-main] [class*="--x-timeline-max-width"]' +
-        '{--x-timeline-max-width:100%!important;max-width:100%!important;width:100%!important;}' +
+        'html[data-xvol-center="1"] [data-xvol-g-main] [class*="--x-timeline-max-width"],' +
+        'html[data-xvol-center="1"] [data-xvol-g-main] [class*="--x-main-column-width"]' +
+        '{--x-timeline-max-width:100%!important;--x-main-column-width:100%!important;max-width:100%!important;width:100%!important;}' +
         'html[data-xvol-center="1"] [data-xvol-g-aside]' +
         '{width:var(--xvol-side-w)!important;max-width:var(--xvol-side-w)!important;min-width:0!important;}' +
 

@@ -31,7 +31,7 @@ Both a **standalone browser extension** (Chrome, Edge, Brave, Arc, Vivaldi, Oper
 
 ### Option 1: Browser Extension (Recommended — Chrome / Edge / Brave / Arc / Vivaldi)
 
-1. Download **`x-media-v1.1.1.zip`** from the [**Latest Release**](https://github.com/Bil8l/x-media/releases/latest) and extract the folder.
+1. Download **`x-media-v1.1.2.zip`** from the [**Latest Release**](https://github.com/Bil8l/x-media/releases/latest) and extract the folder.
 2. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
 3. Enable **Developer mode** (top-right toggle).
 4. Click **Load unpacked** and select the extracted folder.
